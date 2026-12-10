@@ -1,5 +1,5 @@
 // PHPadventure — banco de perguntas
-// Cada pergunta tem: question, options[4], correct (índice), curiosity (explicação)
+// Cada pergunta tem: question, options[2 a 5], correct (índice), curiosity (explicação)
 
 const TOPICS = [
   { id: "mvc", label: "MVC", icon: "🗺️", video: "jyTNhT67ZyY" },
@@ -10,7 +10,10 @@ const TOPICS = [
   { id: "seeders", label: "Seeders & Factories", icon: "🌱", video: "4oxjaQCJRaA" },
   { id: "controllers", label: "Controllers", icon: "🎣", video: null },
   { id: "blade", label: "Views & Blade", icon: "🏡", video: "HOv9CqqAZk0" },
+  { id: "auth", label: "Autenticação", icon: "🔐", video: null },
+  { id: "storage", label: "Storage", icon: "🗂️", video: null },
   { id: "apis", label: "APIs", icon: "🔌", video: null },
+  { id: "transacoes", label: "Transações", icon: "🔁", video: null },
 ];
 
 // Guia de estudo mostrado antes do quiz de cada trilha.
@@ -514,6 +517,290 @@ public function update(Request $request, Book $book)   // route model binding
     ],
   },
 
+  auth: {
+    intro:
+      "Autenticação e autorização parecem a mesma coisa, mas respondem a perguntas diferentes. Autenticação é descobrir quem é a pessoa (login com e-mail e senha). Autorização é decidir o que essa pessoa pode fazer (editar um livro, excluir, administrar usuários). No Laravel, a autenticação fica a cargo de Auth::attempt() e do middleware auth; a autorização fica com Gates (permissões gerais) e Policies (permissões de um Model). Um ponto importante: esconder um botão na tela com @can não protege nada. A segurança de verdade precisa ser verificada no servidor, na rota ou no Controller que recebe a requisição.",
+    analogy:
+      "Pense na portaria de um prédio. O porteiro confere o seu documento e libera a entrada (autenticação). Depois, a chave que você recebe abre só o seu apartamento e a garagem, não o apartamento do vizinho (autorização). Se o porteiro barra você na entrada, o problema é de identidade (401); se você entra e a chave não abre uma porta, o problema é de permissão (403).",
+    concepts: [
+      { t: "Autenticação × autorização", d: "Autenticação identifica quem é o usuário (login). Autorização verifica se ele pode executar uma ação. Quem faz login com sucesso e leva 403 ao excluir um livro foi autenticado, mas não autorizado." },
+      { t: "Auth::attempt()", d: "Recebe o e-mail e a senha como vieram do formulário e compara a senha com o hash guardado no banco. Não se aplica Hash::make() antes de chamar: o hash só é usado ao armazenar a senha." },
+      { t: "Logout seguro", d: "Auth::logout() desconecta o usuário, session()->invalidate() descarta a sessão atual e session()->regenerateToken() gera um novo token CSRF." },
+      { t: "Middleware auth", d: "Barra quem não está logado (redireciona para o login). Ele só identifica, não decide se a pessoa pode executar a ação. Para isso existe a autorização." },
+      { t: "Gate", d: "Regra de permissão geral, que não depende de um registro específico. Exemplo: manage-catalog, que reúne o acesso administrativo aos CRUDs de autores e categorias." },
+      { t: "Policy", d: "Classe que agrupa as permissões de um Model (BookPolicy: view, create, update, delete). Recebe o usuário e, quando a ação é sobre um registro, o próprio registro." },
+      { t: "authorize(), can() e @can", d: "Gate::authorize() e $this->authorize() lançam exceção (403) se a permissão for negada. $user->can() só devolve true ou false, sem exceção. O @can no Blade apenas controla o que aparece na tela." },
+      { t: "Onde verificar", d: "Na rota (->can('update', 'book')) ou no Controller que recebe a requisição que grava. A verificação na View é conveniência de interface, não segurança." },
+      { t: "Classe do Model × instância", d: "Sem registro existente (create, viewAny), passa-se a classe: Gate::authorize('create', Book::class). Com um registro, passa-se a instância: Gate::authorize('delete', $book)." },
+      { t: "Papéis (role)", d: "Na biblioteca: cliente consulta, bibliotecário cadastra e edita livros, administrador também exclui livros e gerencia autores, categorias e usuários. Sem login, Auth::user() devolve null, e não um usuário padrão." },
+      { t: "$fillable e escalada de privilégio", d: "O $fillable só vale para atribuição em massa. Deixar role de fora evita que alguém envie role=admin no formulário. Um Controller administrativo pode atribuir com $user->role = 'admin'; $user->save();." },
+    ],
+    example:
+      "Na biblioteca, uma pessoa entra com e-mail e senha válidos (autenticação ok) e tenta excluir um livro. A rota passa por auth, e o Controller chama Gate::authorize('delete', $book). A BookPolicy só permite exclusão ao administrador, então a requisição é interrompida com 403 antes de $book->delete() rodar. A sessão continua ativa: o usuário segue logado, só não tem essa permissão.",
+    snippets: [
+      {
+        file: "app/Http/Controllers/AuthController.php",
+        code: raw`use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+
+public function login(Request $request)
+{
+    $credentials = $request->validate([
+        'email' => ['required', 'email'],
+        'password' => ['required'],
+    ]);
+
+    // A senha vai como veio do formulário: o attempt() compara com o hash
+    if (Auth::attempt($credentials)) {
+        $request->session()->regenerate();
+        return redirect()->intended('/books');
+    }
+
+    return back()->withErrors(['email' => 'E-mail ou senha inválidos.']);
+}
+
+public function logout(Request $request)
+{
+    Auth::logout();
+    $request->session()->invalidate();
+    $request->session()->regenerateToken();
+
+    return redirect('/');
+}`,
+        note: "Nunca aplique Hash::make() na senha digitada antes do attempt(): o Laravel faz a comparação com o hash guardado. O hash é usado só ao cadastrar o usuário.",
+      },
+      {
+        file: "app/Policies/BookPolicy.php + AppServiceProvider.php",
+        code: raw`// BookPolicy: permissões sobre o Model Book
+class BookPolicy
+{
+    // Sem livro existente: o Laravel recebe só o usuário
+    public function create(User $user): bool
+    {
+        return in_array($user->role, ['admin', 'bibliotecario']);
+    }
+
+    public function update(User $user, Book $book): bool
+    {
+        return in_array($user->role, ['admin', 'bibliotecario']);
+    }
+
+    public function delete(User $user, Book $book): bool
+    {
+        return $user->role === 'admin';
+    }
+}
+
+// AppServiceProvider::boot(): permissão geral, sem registro específico
+Gate::define('manage-catalog', fn (User $user) => $user->role === 'admin');`,
+        note: "Policy organiza as ações de um Model; Gate serve para regras gerais, como o acesso administrativo aos CRUDs de autores e categorias.",
+      },
+      {
+        file: "routes/web.php + Controller",
+        code: raw`// Rotas: auth identifica (login), can autoriza (Policy update do livro {book})
+Route::middleware('auth')->group(function () {
+    Route::put('/books/{book}', [BookController::class, 'update'])
+        ->can('update', 'book');
+    Route::delete('/books/{book}', [BookController::class, 'destroy']);
+});
+
+// Controller: a verificação que protege de verdade
+public function destroy(Book $book)
+{
+    Gate::authorize('delete', $book);   // 403 se a Policy negar
+    $book->delete();
+
+    return redirect()->route('books.index');
+}
+
+public function create()
+{
+    Gate::authorize('create', Book::class);   // sem registro: a classe
+    return view('books.create');
+}
+
+// Dentro de uma action: devolve true/false, sem exceção
+// $request->user()->can('update', $book);`,
+        note: "Se a Policy negar, o Laravel lança AuthorizationException, convertida em 403. O $book->delete() nunca chega a executar.",
+      },
+      {
+        file: "resources/views/books/index.blade.php",
+        code: raw`{{-- O @can só decide se o botão aparece. A proteção real fica no servidor --}}
+@can('update', $book)
+    <a href="{{ route('books.edit', $book) }}">Editar</a>
+@endcan
+
+@can('delete', $book)
+    <form method="POST" action="{{ route('books.destroy', $book) }}">
+        @csrf
+        @method('DELETE')
+        <button type="submit">Excluir</button>
+    </form>
+@endcan`,
+        note: "Um usuário mal-intencionado pode enviar a requisição direto, sem usar o botão. Por isso a mesma permissão precisa ser conferida na rota ou no Controller.",
+      },
+    ],
+    pitfalls: [
+      "@can e @auth só controlam a interface. Sem Gate::authorize(), authorize() ou ->can() na rota/Controller, qualquer um pode enviar a requisição direto.",
+      "Auth::attempt() recebe a senha em texto, como digitada. Aplicar Hash::make() antes faz o login nunca funcionar.",
+      "Não compare a senha digitada com a coluna password na mão: o hash muda a cada geração e só o attempt() sabe conferir.",
+      "Colocar role no $fillable permite que alguém se promova a admin enviando o campo no formulário (escalada de privilégio).",
+      "Sem login, Auth::user() devolve null. O papel cliente existe só na coluna role de contas já criadas.",
+      "can() devolve true ou false. authorize() lança exceção (403). Escolha conforme queira só consultar ou interromper a requisição.",
+      "Para ações sem registro (create, viewAny), passe a classe (Book::class). Passar $book antes de existir um livro não faz sentido.",
+      "Receber 403 depois de logar não é falha de autenticação: é autorização negada, e a sessão continua ativa.",
+    ],
+    benefits: [
+      "Separa quem a pessoa é (login) do que ela pode fazer (permissões)",
+      "Policies concentram as regras de cada Model em um só lugar, em vez de if espalhado pelo código",
+      "Gates cobrem permissões gerais, como a área administrativa",
+      "Verificar no servidor protege o sistema mesmo contra quem ignora a interface",
+      "Papéis (cliente, bibliotecário, administrador) permitem dar a cada pessoa só o acesso de que precisa",
+    ],
+  },
+
+  storage: {
+    intro:
+      "O Storage é a camada do Laravel para guardar arquivos, como as capas dos livros. Ele funciona com discos: cada disco aponta para um lugar diferente (a pasta local do projeto, a pasta pública ou um serviço de armazenamento como o Amazon S3), e o mesmo código serve para todos eles. O banco de dados não guarda a imagem, e sim o caminho relativo dela dentro do disco (por exemplo covers/abc.jpg). Para a imagem aparecer no navegador, o disco public precisa estar ligado à pasta public por meio de um link simbólico, criado com php artisan storage:link.",
+    analogy:
+      "Pense num arquivo de escritório com várias gavetas. O disco é a gaveta, e o banco de dados é a ficha que diz em qual pasta da gaveta está o documento. Se você troca o documento, precisa atualizar a ficha e jogar o antigo fora. Se mudar de prédio (para o S3), a ficha continua igual, mas os documentos antigos precisam ser levados de caminhão: eles não se mudam sozinhos.",
+    concepts: [
+      { t: "Disco (disk)", d: "Configuração de onde os arquivos ficam, em config/filesystems.php: local (privado), public (acessível pela web) e s3 (nuvem). Storage::disk('public') escolhe o disco." },
+      { t: "Caminho relativo no banco", d: "A coluna cover guarda covers/abc.jpg, relativo ao disco. Não se guarda /storage/covers/abc.jpg nem o caminho completo do servidor." },
+      { t: "php artisan storage:link", d: "Cria em public/storage um link simbólico apontando para storage/app/public. É um atalho para a pasta: os arquivos continuam no mesmo lugar, sem cópia." },
+      { t: "URL da imagem", d: "O navegador abre /storage/covers/abc.jpg, gerado com asset('storage/' . $book->cover). A palavra public não aparece na URL." },
+      { t: "Upload no formulário", d: "O form precisa de enctype=\"multipart/form-data\" para enviar o arquivo junto com os outros campos. O accept do input só filtra a seleção no navegador." },
+      { t: "Validação no servidor", d: "O accept pode ser contornado, então o tipo e o tamanho precisam ser validados no servidor (ex.: image, mimes:jpg,png,webp, max:2048, que é 2 MB)." },
+      { t: "Operações do Storage", d: "put() grava, exists() confere se existe (booleano), url() gera o endereço, download() monta a resposta de download e delete() remove o arquivo." },
+      { t: "Troca de capa", d: "Ordem segura: gravar a nova, salvar o novo caminho no banco e só então excluir a antiga. Se o banco falhar, a nova é removida e a anterior permanece." },
+      { t: "Excluir livro e arquivo", d: "Banco e disco são independentes: $book->delete() remove o registro e Storage::disk('public')->delete($path) remove a imagem. Um comando não faz o outro." },
+      { t: "Capa padrão", d: "Quando cover é nulo, a View mostra uma imagem fixa de public/images (asset('images/cover-default.svg')). Ela faz parte da interface e não é guardada na coluna." },
+      { t: "Várias instâncias e S3", d: "Servidores com discos independentes não enxergam os arquivos uns dos outros. A solução é um armazenamento de objetos compartilhado (S3, R2, Spaces) acessado pelas duas instâncias." },
+      { t: "Arquivos privados", d: "Comprovantes restritos não vão para o disco public. Ficam em disco privado e são entregues por uma rota que confere a permissão (ou por uma URL temporária)." },
+    ],
+    example:
+      "Na biblioteca, o bibliotecário cadastra um livro com capa. O formulário envia a imagem com multipart/form-data, o Controller valida (JPG, PNG ou WebP até 2 MB) e grava em covers no disco public. No banco, cover recebe covers/abc.jpg. Na listagem, a View mostra asset('storage/' . $book->cover) ou, se cover for nulo, a capa padrão. Ao editar só o título e deixar a capa como está, nada muda no arquivo.",
+    snippets: [
+      {
+        file: "terminal + .env",
+        code: raw`# Cria o link public/storage -> storage/app/public
+php artisan storage:link
+
+# .env: disco padrão e, se usar nuvem, o disco s3
+FILESYSTEM_DISK=public
+# FILESYSTEM_DISK=s3
+# AWS_BUCKET=minha-biblioteca`,
+        note: "Trocar o disco na configuração não migra os arquivos que já existiam: é preciso copiar os objetos para o bucket e conferir caminhos e permissões.",
+      },
+      {
+        file: "resources/views/books/form.blade.php",
+        code: raw`{{-- enctype multipart/form-data é o que permite enviar o arquivo --}}
+<form method="POST" action="{{ route('books.store') }}" enctype="multipart/form-data">
+    @csrf
+
+    <input type="text" name="title" value="{{ old('title') }}">
+
+    {{-- accept só ajuda o usuário: a validação real é no servidor --}}
+    <input type="file" name="cover" accept="image/jpeg,image/png,image/webp">
+
+    <button type="submit">Salvar</button>
+</form>
+
+{{-- Exibição: caminho do banco + /storage, ou a capa padrão --}}
+<img src="{{ $book->cover ? asset('storage/' . $book->cover) : asset('images/cover-default.svg') }}"
+     alt="Capa de {{ $book->title }}">`,
+        note: "O accept é atributo do input, e o enctype é atributo do form. Um não substitui o outro.",
+      },
+      {
+        file: "app/Http/Controllers/BookController.php",
+        code: raw`use Illuminate\Support\Facades\Storage;
+
+public function store(Request $request)
+{
+    $data = $request->validate([
+        'title' => ['required', 'string', 'max:255'],
+        'cover' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+    ]);
+
+    if ($request->hasFile('cover')) {
+        // Devolve o caminho relativo ao disco: covers/abc.jpg
+        $data['cover'] = $request->file('cover')->store('covers', 'public');
+    }
+
+    Book::create($data);
+    return redirect()->route('books.index');
+}
+
+public function update(Request $request, Book $book)
+{
+    $data = $request->validate([ /* mesmas regras */ ]);
+    $oldCover = $book->cover;
+    $newCover = null;
+
+    if ($request->hasFile('cover')) {
+        $newCover = $request->file('cover')->store('covers', 'public');  // 1. grava a nova
+        $data['cover'] = $newCover;
+    }
+
+    try {
+        $book->update($data);                                            // 2. salva o caminho
+    } catch (\Throwable $error) {
+        if ($newCover) Storage::disk('public')->delete($newCover);       // banco falhou: remove a nova
+        throw $error;
+    }
+
+    if ($newCover && $oldCover) {
+        Storage::disk('public')->delete($oldCover);                      // 3. só por último, a antiga
+    }
+    return redirect()->route('books.show', $book);
+}
+
+public function destroy(Book $book)
+{
+    $path = $book->cover;
+    $book->delete();                                      // remove o registro
+    if ($path) Storage::disk('public')->delete($path);    // remove o arquivo
+    return redirect()->route('books.index');
+}`,
+        note: "Sem nova imagem e sem marcar remover a capa atual, o caminho e o arquivo continuam como estavam. A antiga só é apagada depois de tudo dar certo.",
+      },
+      {
+        file: "arquivo privado entregue por rota",
+        code: raw`// Salva em disco privado (local), fora de public/storage
+$path = $request->file('receipt')->store('receipts');
+
+// Rota que confere a permissão antes de entregar o arquivo
+Route::get('/receipts/{receipt}', function (Receipt $receipt) {
+    Gate::authorize('view', $receipt);
+    return Storage::download($receipt->path);
+})->middleware('auth');
+
+// Alternativa em disco de nuvem: URL temporária
+// Storage::disk('s3')->temporaryUrl($path, now()->addMinutes(10));`,
+        note: "Arquivo em public/storage é aberto por qualquer um que souber a URL, mesmo que o link não apareça na tela. Documento restrito exige disco privado e uma rota que confere a permissão.",
+      },
+    ],
+    pitfalls: [
+      "O accept do input não valida nada: só filtra a janela de seleção. A validação de tipo e tamanho no servidor é obrigatória.",
+      "Sem enctype=\"multipart/form-data\" no form, o arquivo não chega ao servidor.",
+      "No banco vai covers/abc.jpg (relativo ao disco). Guardar /storage/covers/abc.jpg ou o caminho completo do servidor quebra quando o disco muda.",
+      "A URL usa /storage/..., e não /public/storage/... nem /storage/app/public/....",
+      "storage:link cria um atalho, não copia arquivos. Em outro servidor, o link precisa ser criado de novo.",
+      "Trocar para o disco s3 na configuração não leva as capas antigas para o bucket.",
+      "Apagar o registro não apaga o arquivo (e o contrário também): banco e disco são independentes.",
+      "Na troca de capa, excluir a antiga antes de gravar a nova pode deixar o livro sem imagem se algo falhar. A antiga só sai por último.",
+      "Salvar comprovantes no disco public e esconder o link na tela não protege o arquivo: ele não passa pelas permissões da tela.",
+      "Duas instâncias com discos locais separados não compartilham as capas: use um bucket único (S3, R2, Spaces).",
+    ],
+    benefits: [
+      "O mesmo código funciona com disco local ou nuvem, trocando só a configuração",
+      "O banco guarda um caminho leve em vez da imagem, o que deixa as consultas rápidas",
+      "A ordem segura de troca de arquivo evita perder a capa se algo falhar",
+      "Um armazenamento compartilhado permite escalar a aplicação para várias instâncias",
+      "Discos privados e URLs temporárias protegem documentos restritos",
+    ],
+  },
+
   apis: {
     intro:
       "API (Application Programming Interface) é um contrato que define como um sistema pode pedir dados ou ações a outro, sem precisar conhecer como ele funciona por dentro. Na web, isso acontece por requisições HTTP: o cliente (um app mobile, um front-end em React, outro servidor) envia um pedido a um endereço (endpoint) e o servidor devolve uma resposta, quase sempre em JSON. No Laravel, uma API é a mesma aplicação que você já conhece, mas as rotas ficam em routes/api.php e, em vez de devolver uma View em HTML, o Controller devolve JSON junto com um código de status.",
@@ -535,6 +822,11 @@ public function update(Request $request, Book $book)   // route model binding
       { t: "Sanctum e token", d: "O Laravel Sanctum emite tokens de acesso. O cliente faz login, recebe o token e o envia em Authorization: Bearer. O middleware auth:sanctum barra quem não tiver um token válido (401)." },
       { t: "Autenticação × autorização", d: "Autenticação responde “quem é você?” (401 se falhar). Autorização responde “você pode fazer isso?” (403 se falhar), com Policies e Gates ou abilities do token." },
       { t: "Rate limiting e CORS", d: "O throttle limita quantas requisições cada usuário/IP faz por minuto (429 ao exceder). O CORS define quais origens de navegador, como um front-end em outro domínio, podem consumir a API." },
+      { t: "Fornecer × consumir", d: "Quem fornece a API define as operações, publica o contrato e responde. Quem consome monta as requisições e usa o resultado. Um app que consulta um serviço de CEP consome a API; o serviço de CEP a fornece." },
+      { t: "PUT × PATCH", d: "PUT envia a representação completa do recurso (todos os campos editáveis). PATCH atualiza só parte dele e só existe se a API o oferecer." },
+      { t: "Content-Type × Accept", d: "Content-Type descreve o formato do corpo que você envia. Accept indica o formato que você quer receber de volta." },
+      { t: "OpenAPI", d: "Arquivo que descreve o contrato da API: caminhos, métodos, dados esperados nos pedidos e respostas previstas. Ele documenta, mas o comportamento é implementado em rotas e Controllers." },
+      { t: "Front-end em Node.js", d: "Quando a interface é servida por Node.js, ele só entrega HTML, CSS e JS. O fetch() no navegador chama a API Laravel, e só o Laravel acessa o banco." },
       { t: "Consumir uma API externa", d: "O Laravel traz a facade Http para chamar outras APIs: Http::get(...), Http::withToken(...)->post(...), com timeout, retry e leitura da resposta com ->json()." },
     ],
     example:
@@ -891,6 +1183,9 @@ Http::post('https://api.exemplo.com/books', ['title' => 'Dom Casmurro']);`,
       "401 e 403 não são a mesma coisa: 401 é “não sei quem você é” (sem token ou token inválido); 403 é “sei quem você é, mas não pode fazer isso”.",
       "O token do Sanctum só é mostrado uma vez, na criação. Quem perde precisa gerar outro, e quem vaza deve ter o token revogado.",
       "Autenticar não é autorizar: o auth:sanctum só confirma que há um usuário. Quem decide se ele pode editar aquele livro são as Policies, Gates ou abilities.",
+      "CORS não substitui o token: ele só define se o navegador pode ler a resposta entre origens. Quem autentica e autoriza continua sendo o auth:sanctum e as Policies.",
+      "Ser stateless não proíbe o servidor de guardar livros e contas no banco: a restrição trata da sessão de conversa entre requisições.",
+      "DELETE /api/tokens/current com status 204 responde sem corpo: não há JSON com o token revogado.",
       "Escolha o status certo: 201 ao criar, 204 ao excluir, 404 quando não existe e 422 quando os dados são inválidos. Devolver 200 para tudo dificulta a vida de quem consome.",
     ],
     benefits: [
@@ -899,6 +1194,149 @@ Http::post('https://api.exemplo.com/books', ['title' => 'Dom Casmurro']);`,
       "O Laravel entrega o essencial pronto: apiResource, Resources, Form Requests, Sanctum, rate limiting e testes",
       "Padrões como verbos HTTP e códigos de status tornam a API previsível e fácil de documentar",
       "Permite integrar o seu sistema com serviços externos, como pagamento, CEP e e-mail",
+    ],
+  },
+
+  transacoes: {
+    intro:
+      "Uma transação agrupa várias gravações no banco de dados e garante que elas sejam tratadas como uma coisa só: ou todas são confirmadas (commit) ou todas são desfeitas (rollback). Isso é a atomicidade. Sem ela, um erro no meio do caminho deixa o sistema inconsistente, por exemplo um livro cadastrado sem os detalhes, ou uma matrícula registrada sem a vaga descontada. No Laravel, o jeito mais simples é DB::transaction(function () { ... }): se uma exceção sair da função, o Laravel faz o rollback e repassa o erro; se terminar normalmente, faz o commit.",
+    analogy:
+      "Pense em transferir dinheiro entre contas: tirar da conta A e colocar na conta B são dois passos. Se o sistema cair depois do primeiro, o dinheiro some. A transação é o combinado de que os dois passos acontecem juntos ou nenhum acontece, e o saldo volta exatamente como estava.",
+    concepts: [
+      { t: "Atomicidade", d: "As operações do grupo são confirmadas juntas ou desfeitas juntas. Pedido, itens e reserva de estoque entram na mesma transação, e se uma falhar, todas as alterações dela são desfeitas." },
+      { t: "DB::transaction()", d: "Recebe uma função. Se uma exceção sair dela, o Laravel faz rollback e repassa a exceção. Se terminar sem exceção, faz commit automático." },
+      { t: "Controle manual", d: "DB::beginTransaction() abre, DB::commit() só depois de todas as gravações darem certo, e DB::rollBack() no catch, seguido de throw para repassar o erro." },
+      { t: "Capturar a exceção por dentro", d: "Se você captura a exceção dentro da função do DB::transaction() e deixa a função terminar normalmente, o Laravel enxerga sucesso e faz commit. Para desfazer, relance com throw." },
+      { t: "Validar antes de abrir", d: "A validação do formulário acontece antes da transação. Dentro dela ficam só as gravações, para a transação durar pouco." },
+      { t: "Gravar pelo relacionamento", d: "$book->detail()->create($data) preenche a chave estrangeira (book_id) automaticamente com o ID do livro recém-criado, sem o formulário precisar enviar esse valor." },
+      { t: "Redirecionar depois do commit", d: "No cadastro bem-sucedido, o Controller só redireciona para a página do livro depois que a transação confirma as gravações." },
+      { t: "Rollback não desfaz arquivo", d: "O rollback só atua no banco. Se uma capa já foi gravada no disco, o Controller precisa apagá-la explicitamente no catch." },
+      { t: "Eloquent e Query Builder", d: "Ambos participam da mesma transação quando usam a conexão dela: commit e rollback valem para os dois." },
+      { t: "Atomicidade ≠ concorrência", d: "A transação garante tudo-ou-nada, mas não impede, sozinha, que duas solicitações simultâneas ocupem a última vaga. É preciso conferir a disponibilidade e proteger o registro (por exemplo com lockForUpdate())." },
+    ],
+    example:
+      "Cadastro de livro com detalhes: o Controller valida os dados e abre a transação. Dentro dela, Book::create() grava o livro e $book->detail()->create() grava os detalhes. Se a segunda gravação lançar uma exceção, o livro também é desfeito, e a exceção sai da transação. Se a capa já tinha sido gravada no disco, o catch a apaga. Só quando tudo dá certo o Controller redireciona para a página do livro.",
+    snippets: [
+      {
+        file: "app/Http/Controllers/BookController.php",
+        code: raw`use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+
+public function store(Request $request)
+{
+    // 1. Valida ANTES de abrir a transação
+    $data = $request->validate([
+        'title' => ['required', 'string', 'max:255'],
+        'isbn' => ['required', 'string'],
+        'pages' => ['required', 'integer'],
+        'cover' => ['nullable', 'image', 'max:2048'],
+    ]);
+
+    $coverPath = null;
+
+    try {
+        if ($request->hasFile('cover')) {
+            $coverPath = $request->file('cover')->store('covers', 'public');
+        }
+
+        // 2. Só as gravações ficam dentro da transação
+        $book = DB::transaction(function () use ($data, $coverPath) {
+            $book = Book::create([
+                'title' => $data['title'],
+                'isbn' => $data['isbn'],
+                'cover' => $coverPath,
+            ]);
+
+            // Pelo relacionamento: o book_id é preenchido sozinho
+            $book->detail()->create(['pages' => $data['pages']]);
+
+            return $book;
+        });
+    } catch (\Throwable $error) {
+        // O rollback é só do banco: o arquivo precisa ser removido à mão
+        if ($coverPath) Storage::disk('public')->delete($coverPath);
+        throw $error;
+    }
+
+    // 3. Redireciona depois do commit
+    return redirect()->route('books.show', $book);
+}`,
+        note: "Se qualquer gravação lançar exceção dentro do DB::transaction(), o Laravel desfaz o livro e repassa o erro. O catch fora da transação limpa o arquivo, que o rollback não alcança.",
+      },
+      {
+        file: "controle manual (beginTransaction / commit / rollBack)",
+        code: raw`DB::beginTransaction();
+
+try {
+    $book = Book::create($bookData);
+    $book->detail()->create($detailData);
+
+    DB::commit();            // só depois de TODAS as gravações darem certo
+} catch (\Throwable $error) {
+    DB::rollBack();          // desfaz tudo o que a transação gravou
+    throw $error;            // repassa o erro
+}
+
+// Atenção: com DB::transaction(), se você capturar a exceção por dentro
+// e a função terminar normalmente, o Laravel faz COMMIT.`,
+        note: "Use o controle manual quando precisar de mais liberdade. Para o dia a dia, DB::transaction() já cuida de commit e rollback.",
+      },
+      {
+        file: "matrícula com vagas limitadas",
+        code: raw`DB::transaction(function () use ($student, $classroomId) {
+    // Trava a linha da turma até o fim da transação (evita corrida)
+    $classroom = Classroom::lockForUpdate()->findOrFail($classroomId);
+
+    if ($classroom->available_seats < 1) {
+        throw new \DomainException('Turma sem vagas.');
+    }
+
+    Enrollment::create([
+        'student_id' => $student->id,
+        'classroom_id' => $classroom->id,
+    ]);
+
+    $classroom->decrement('available_seats');
+});`,
+        note: "A matrícula e a baixa da vaga ficam juntas: nunca há vaga consumida sem matrícula, nem matrícula sem baixa. A conferência de disponibilidade e o lockForUpdate() protegem a última vaga contra duas solicitações simultâneas.",
+      },
+      {
+        file: "tests/Feature/BookTransactionTest.php",
+        code: raw`// Testa o rollback: simula uma falha logo após gravar o livro
+public function test_book_is_rolled_back_when_details_fail(): void
+{
+    try {
+        DB::transaction(function () {
+            Book::create(['title' => 'Dom Casmurro', 'isbn' => '9788535914849']);
+
+            throw new \RuntimeException('Falha simulada');
+        });
+    } catch (\RuntimeException $e) {
+        // esperado
+    }
+
+    // O livro não pode ter ficado no catálogo
+    $this->assertDatabaseMissing('books', ['title' => 'Dom Casmurro']);
+}`,
+        note: "O teste da apostila lança a exceção dentro da transação, logo após Book::create(), e confere se o livro ficou fora do catálogo.",
+      },
+    ],
+    pitfalls: [
+      "Validar dentro da transação ou depois do commit é o lugar errado: a validação vem antes de abrir a transação.",
+      "Capturar a exceção dentro da função do DB::transaction() sem relançar faz o Laravel dar commit, mesmo com a falha.",
+      "O rollback só alcança o banco. Arquivos gravados no disco precisam ser apagados à mão no catch.",
+      "No controle manual, o commit vem só depois de todas as gravações, e o rollBack() fica no catch. Fazer commit no meio quebra a atomicidade.",
+      "Redirecionar antes do commit pode mandar o usuário para uma página de algo que ainda não foi confirmado.",
+      "Colocar a transação só em volta de uma gravação não protege nada: o que precisa andar junto precisa estar na mesma transação.",
+      "Transação não resolve concorrência sozinha: sem conferir a disponibilidade e proteger o registro, duas solicitações simultâneas ainda podem ocupar a última vaga.",
+      "Eloquent e Query Builder só entram na mesma transação se usarem a conexão dela.",
+    ],
+    benefits: [
+      "Mantém o banco consistente: nada de registros pela metade",
+      "O Laravel cuida de commit e rollback automaticamente com DB::transaction()",
+      "Funciona igual com Eloquent e com o Query Builder",
+      "Facilita testar falhas simulando exceções dentro da transação",
+      "Dá base para regras críticas, como matrículas, pedidos e estoque",
     ],
   },
 };
@@ -1611,6 +2049,252 @@ const QUESTIONS = {
     },
   ],
 
+  auth: [
+    {
+      question: "No Blade, @can('update', $book) controla a exibição do botão Editar. Onde a aplicação deve verificar a permissão quando recebe a requisição que grava a alteração?",
+      options: [
+        "No layout Blade, envolvendo o botão Editar também com @auth.",
+        "Somente na rota que abre o formulário de edição.",
+        "No formulário, enviando o papel exibido no menu junto com os dados do livro.",
+        "Na rota ou no Controller que recebe a requisição, consultando a permissão update para aquele livro.",
+        "No grupo da rota, usando apenas o middleware auth.",
+      ],
+      correct: 3,
+      curiosity: "O @can só controla a interface. A segurança real fica no servidor, na requisição que grava ($this->authorize(), Gate::authorize() ou ->can() na rota).",
+    },
+    {
+      question: "Dentro de uma action autenticada, $request->user()->can('update', $book) devolve um valor booleano.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 0,
+      curiosity: "can() consulta a Gate/Policy e devolve true ou false, sem lançar exceção. Já authorize() lança AuthorizationException (403).",
+    },
+    {
+      question: "O campo role precisa estar em $fillable para que o Controller administrativo consiga atribuir um papel explicitamente a um usuário.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 1,
+      curiosity: "$fillable só afeta atribuição em massa. Com $user->role = 'admin'; $user->save(); não é necessário. Deixar role fora evita escalada de privilégio.",
+    },
+    {
+      question: "Por que a apostila define um Gate chamado manage-catalog para os CRUDs de autores e categorias?",
+      options: [
+        "Para manter a sessão ativa enquanto o usuário alterna entre os cadastros.",
+        "Para carregar o autor e a categoria de um livro antes de exibir a página.",
+        "Para reutilizar nesses CRUDs a regra de exclusão de um livro específico.",
+        "Para escolher qual Policy consultar a partir do livro exibido no catálogo.",
+        "Para reunir uma regra de acesso administrativo que independe de um livro específico.",
+      ],
+      correct: 4,
+      curiosity: "Gates servem para permissões gerais, sem um registro específico. Policies organizam ações de um Model.",
+    },
+    {
+      question: "Na biblioteca da apostila, qual operação uma pessoa com o papel de bibliotecário pode realizar?",
+      options: [
+        "Cadastrar uma categoria no catálogo.",
+        "Excluir um livro do catálogo.",
+        "Associar a um livro uma categoria já cadastrada.",
+        "Alterar o papel de uma conta de usuário.",
+        "Editar o cadastro de um autor.",
+      ],
+      correct: 2,
+      curiosity: "O bibliotecário cadastra e edita livros e mantém detalhes e associações. Excluir livros, CRUDs de autores/categorias e usuários ficam com o administrador.",
+    },
+    {
+      question: "A rota de atualização de livros está dentro de um grupo com middleware auth e usa can('update', 'book'). Qual é o papel de cada verificação?",
+      options: [
+        "auth exige o papel de administrador. can verifica se o livro existe.",
+        "auth exige login. can verifica a permissão de atualizar o livro indicado por {book}.",
+        "auth verifica a permissão de atualizar o livro. can exige login.",
+        "auth valida os campos do formulário. can identifica o usuário pela sessão.",
+        "auth exige login. can verifica uma permissão geral de catálogo, sem considerar a ação update.",
+      ],
+      correct: 1,
+      curiosity: "auth identifica (login); can autoriza (Policy update para o livro resolvido por {book}). Negação gera 403.",
+    },
+    {
+      question: "Antes de excluir um livro, a action destroy() executa Gate::authorize('delete', $book). Se a Policy negar a permissão, o que acontece?",
+      options: [
+        "A verificação retorna false e a action continua até a exclusão.",
+        "A action busca outro livro para o qual o usuário tenha permissão.",
+        "A requisição é redirecionada à lista com a mensagem de exclusão concluída.",
+        "A requisição é interrompida com status 403 antes que o livro seja excluído.",
+        "A sessão é encerrada e a action redireciona o usuário para o login.",
+      ],
+      correct: 3,
+      curiosity: "Gate::authorize() lança exceção convertida em 403. O $book->delete() nunca é executado e a sessão continua ativa.",
+    },
+    {
+      question: "No exemplo da apostila, a action de logout invalida a sessão atual.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 0,
+      curiosity: "O logout executa Auth::logout(), session()->invalidate() e session()->regenerateToken().",
+    },
+    {
+      question: "No AuthController da apostila, como a senha recebida do formulário deve ser usada na tentativa de login?",
+      options: [
+        "Aplicar Hash::make() à senha informada e enviar o resultado a Auth::attempt().",
+        "Enviar a senha a Auth::attempt() e deixar a Policy verificar se o e-mail da conta existe.",
+        "Enviar apenas o e-mail a Auth::attempt(), pois a validação do campo de senha já confirma a identidade.",
+        "Comparar diretamente a senha digitada com o valor da coluna password antes de chamar Auth::attempt().",
+        "Enviar o e-mail e a senha recebida a Auth::attempt(), que confere a senha usando o hash armazenado.",
+      ],
+      correct: 4,
+      curiosity: "A senha vai como veio do formulário. O attempt() compara com o hash guardado. O hash é usado só ao armazenar a senha.",
+    },
+    {
+      question: "Sem login, Auth::user() retorna uma conta padrão com o papel cliente.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 1,
+      curiosity: "Sem login a consulta retorna null. O padrão cliente existe só na coluna role de contas já criadas.",
+    },
+    {
+      question: "Qual chamada no Controller consulta a permissão para cadastrar um novo livro?",
+      options: [
+        "Gate::authorize('create', Book::class);",
+        "Gate::authorize('create', $book);",
+        "Gate::authorize('update', Book::class);",
+        "Gate::authorize('viewAny', Book::class);",
+        "Gate::authorize('create', User::class);",
+      ],
+      correct: 0,
+      curiosity: "Sem registro existente, passa-se a classe do Model. create recebe apenas o usuário.",
+    },
+    {
+      question: "Uma pessoa entra na biblioteca com e-mail e senha válidos. Ao tentar excluir um livro, recebe a mensagem de acesso proibido. O que aconteceu?",
+      options: [
+        "A autenticação falhou, embora a exclusão do livro tenha sido autorizada.",
+        "A autenticação foi bem-sucedida, mas a autorização para excluir o livro foi negada.",
+        "A autenticação foi concluída e a exclusão de livros foi bloqueada para todos os papéis.",
+        "A autenticação precisa ser repetida a cada exclusão, mesmo com a sessão ativa.",
+        "A mensagem de acesso proibido indica que a aplicação encerrou a sessão da pessoa.",
+      ],
+      correct: 1,
+      curiosity: "Autenticação identifica; autorização verifica permissões. O 403 vem da BookPolicy: só o administrador exclui.",
+    },
+  ],
+
+  storage: [
+    {
+      question: "O atributo accept do campo de upload substitui a validação do tipo e do tamanho da imagem no servidor.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 1,
+      curiosity: "O accept só filtra a seleção no navegador e pode ser contornado. A validação no servidor é obrigatória (JPG, PNG ou WebP até 2 MB).",
+    },
+    {
+      question: "Ao configurar um disco s3, o Laravel transfere automaticamente para o bucket as capas que já estavam no disco local.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 1,
+      curiosity: "Mudar a configuração não migra arquivos antigos. É preciso copiar os objetos e conferir caminhos e permissões.",
+    },
+    {
+      question: "Duas instâncias da biblioteca rodam em servidores com discos independentes. Qual mudança permite que as duas abram as mesmas capas recém-enviadas?",
+      options: [
+        "Criar public/storage em cada servidor e manter as capas em pastas locais independentes.",
+        "Usar o mesmo nome de disco public em cada servidor e manter os arquivos separados.",
+        "Configurar as duas instâncias para acessar o mesmo bucket em um serviço de armazenamento de objetos.",
+        "Gravar as capas apenas no disco local da instância que recebe cada upload e compartilhar apenas os caminhos.",
+        "Manter um bucket separado por servidor e salvar nas duas instâncias apenas o nome de cada arquivo.",
+      ],
+      correct: 2,
+      curiosity: "Um armazenamento de objetos compartilhado (S3, R2, Spaces) é a solução para várias instâncias.",
+    },
+    {
+      question: "A biblioteca gravou uma capa em storage/app/public/covers/abc.jpg e o link de Storage já existe. Que valor deve ficar em cover e que endereço o navegador deve abrir?",
+      options: [
+        "Guardar /storage/covers/abc.jpg e abrir /covers/abc.jpg.",
+        "Guardar storage/app/public/covers/abc.jpg e abrir /storage/app/public/covers/abc.jpg.",
+        "Guardar abc.jpg e abrir /public/images/abc.jpg.",
+        "Guardar covers/abc.jpg e abrir /public/storage/covers/abc.jpg.",
+        "Guardar covers/abc.jpg e abrir /storage/covers/abc.jpg.",
+      ],
+      correct: 4,
+      curiosity: "O banco guarda o caminho relativo ao disco. A URL usa /storage/, via asset('storage/' . $book->cover). public/ não aparece na URL.",
+    },
+    {
+      question: "Considere $disk = Storage::disk('public'). Qual chamada verifica se covers/abc.jpg existe nesse disco?",
+      options: [
+        "$disk->exists('covers/abc.jpg')",
+        "$disk->url('covers/abc.jpg')",
+        "$disk->download('covers/abc.jpg')",
+        "$disk->delete('covers/abc.jpg')",
+        "$disk->put('covers/abc.jpg', 'Conteúdo')",
+      ],
+      correct: 0,
+      curiosity: "exists() devolve booleano. url() gera endereço, download() monta resposta, delete() remove e put() grava.",
+    },
+    {
+      question: "Um livro já tem capa e recebe outra imagem na edição. Em que ordem o exemplo faz a troca quando todas as operações dão certo?",
+      options: [
+        "Excluir a capa antiga, gravar a nova e salvar o novo caminho.",
+        "Gravar a nova capa, excluir a antiga e salvar o novo caminho.",
+        "Salvar o novo caminho, excluir a capa antiga e gravar a nova.",
+        "Gravar a nova capa, salvar o novo caminho e excluir a capa antiga.",
+        "Salvar o novo caminho, gravar a nova capa e excluir a antiga.",
+      ],
+      correct: 3,
+      curiosity: "A antiga só é excluída por último. Se o banco falhar, a nova é removida e a anterior permanece.",
+    },
+    {
+      question: "No exemplo, qual par de operações remove o livro do banco e a imagem da capa do disco? Considere que $path contém o caminho da capa.",
+      options: [
+        "$book->delete() e Storage::disk('public')->delete($path).",
+        "$book->delete() e Storage::disk('public')->exists($path).",
+        "$book->delete() e Storage::disk('public')->download($path).",
+        "Salvar null em cover e chamar Storage::disk('public')->delete($path).",
+        "Salvar null em cover e chamar Storage::disk('public')->url($path).",
+      ],
+      correct: 0,
+      curiosity: "Banco e disco são independentes: um comando remove o registro e outro remove o arquivo.",
+    },
+    {
+      question: "Quando cover é nulo, a biblioteca exibe a capa padrão que fica em public/images.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 0,
+      curiosity: "A View usa asset('images/cover-default.svg'). A capa padrão é parte da interface e não é guardada em cover.",
+    },
+    {
+      question: "Se o usuário editar somente o título e deixar a capa como está no formulário, o exemplo mantém o caminho e o arquivo da capa atual.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 0,
+      curiosity: "Sem nova imagem e sem marcar Remover a capa atual, nada muda na capa.",
+    },
+    {
+      question: "Qual configuração no elemento form permite ao navegador enviar a imagem escolhida junto com os outros campos?",
+      options: [
+        "enctype=\"application/json\"",
+        "enctype=\"multipart/form-data\"",
+        "enctype=\"application/x-www-form-urlencoded\"",
+        "enctype=\"text/plain\"",
+        "accept=\"image/jpeg,image/png,image/webp\"",
+      ],
+      correct: 1,
+      curiosity: "multipart/form-data envia arquivos. O accept é atributo do input, não do form.",
+    },
+    {
+      question: "Na configuração da apostila, o que o comando php artisan storage:link faz?",
+      options: [
+        "Copia os arquivos de storage/app/public para a pasta public/storage.",
+        "Move os arquivos de storage/app/public para a pasta public/images.",
+        "Muda o disco padrão da aplicação para public no arquivo .env.",
+        "Cria em public/storage um link simbólico que aponta para storage/app/public.",
+        "Cria em storage/app/public um link simbólico que aponta para public/images.",
+      ],
+      correct: 3,
+      curiosity: "É um atalho para a pasta: os arquivos continuam no mesmo lugar, sem cópia.",
+    },
+    {
+      question: "A biblioteca vai guardar comprovantes que apenas usuários autorizados podem abrir. Qual solução segue a orientação da apostila?",
+      options: [
+        "Salvar os comprovantes no disco public e exibir o link apenas na tela de quem tem acesso.",
+        "Salvar os comprovantes em um disco privado e entregá-los por uma rota que verifica a permissão.",
+        "Salvar os comprovantes em public/storage e exigir login apenas na página que lista os arquivos.",
+        "Salvar os comprovantes no disco public e usar nomes gerados para controlar quem pode abri-los.",
+        "Salvar os comprovantes em public/images e guardar o caminho de cada um no banco.",
+      ],
+      correct: 1,
+      curiosity: "Arquivos públicos não passam pelas permissões da tela. Para documento restrito: disco privado + rota que confere a permissão (ou URL temporária).",
+    },
+  ],
+
   apis: [
     {
       question: "O que é uma API, no contexto de aplicações web?",
@@ -1716,6 +2400,249 @@ const QUESTIONS = {
       ],
       correct: 1,
       curiosity: "A facade Http é um cliente HTTP embutido: tem withToken, timeout, retry, throw, successful() e json(). Aqui o seu Laravel é o cliente, e não o servidor da API.",
+    },
+    {
+      question: "Uma API pode guardar livros e contas no banco mesmo quando cada requisição traz as informações necessárias para ser interpretada por conta própria.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 0,
+      curiosity: "A restrição \"sem estado\" trata da sessão de conversa entre requisições, não proíbe o servidor de guardar dados.",
+    },
+    {
+      question: "No exemplo, BookResource escolhe os campos do livro que entram na resposta, e o resultado aparece na chave data.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 0,
+      curiosity: "O Resource controla o que a API expõe, em vez de devolver o Model inteiro.",
+    },
+    {
+      question: "Na API da biblioteca, o cliente quer atualizar o livro 42 e vai enviar todos os campos editáveis. Qual endpoint deve chamar?",
+      options: [
+        "GET /api/books/42",
+        "POST /api/books",
+        "PATCH /api/books/42",
+        "PUT /api/books/42",
+        "DELETE /api/books/42",
+      ],
+      correct: 3,
+      curiosity: "PUT envia a representação completa. PATCH é para atualização parcial e só existe se a API oferecer.",
+    },
+    {
+      question: "Ao cadastrar um livro, o cliente envia um corpo JSON e quer receber uma resposta JSON. Para que servem Content-Type e Accept nessa requisição?",
+      options: [
+        "Content-Type descreve o formato do corpo enviado. Accept indica o formato desejado na resposta.",
+        "Content-Type indica o formato desejado na resposta. Accept descreve o formato do corpo enviado.",
+        "Content-Type descreve o formato do corpo enviado. Accept informa o status de sucesso esperado.",
+        "Content-Type informa o método HTTP. Accept descreve o formato do corpo enviado.",
+        "Content-Type e Accept descrevem apenas o formato do corpo enviado.",
+      ],
+      correct: 0,
+      curiosity: "Content-Type = o que eu envio. Accept = o que eu quero receber.",
+    },
+    {
+      question: "Um aplicativo de entrega envia um CEP a um serviço de endereços e usa a resposta para preencher o formulário. Quem consome e quem fornece a API nessa interação?",
+      options: [
+        "O serviço consome a API porque recebe o CEP, e o aplicativo fornece a API porque inicia a requisição.",
+        "O aplicativo consome a API ao fazer a requisição, e o serviço fornece a API ao definir a operação e responder.",
+        "O aplicativo fornece a API ao preencher o formulário, e o serviço consome a API ao procurar o endereço.",
+        "O aplicativo e o serviço fornecem a API porque ambos enviam dados na interação.",
+        "O aplicativo e o serviço consomem a API porque ambos usam HTTP para trocar mensagens.",
+      ],
+      correct: 1,
+      curiosity: "Fornecer = implementar operações, publicar o contrato e responder. Consumir = montar requisições e usar o resultado.",
+    },
+    {
+      question: "Ao receber uma chamada para alterar um livro, como o exemplo divide o trabalho entre auth:sanctum e BookPolicy?",
+      options: [
+        "auth:sanctum verifica o token e identifica o usuário. BookPolicy verifica se ele pode alterar o livro.",
+        "auth:sanctum decide se o usuário pode alterar o livro. BookPolicy identifica o usuário a partir do token.",
+        "auth:sanctum gera um token novo a cada alteração. BookPolicy define os campos do livro na resposta.",
+        "auth:sanctum valida os dados do livro. BookPolicy define quais origens podem ler a resposta.",
+        "auth:sanctum valida a sessão do Blade. BookPolicy verifica a senha que acompanha cada pedido da API.",
+      ],
+      correct: 0,
+      curiosity: "Sanctum autentica (401 se faltar token); Policy autoriza (403 se negar).",
+    },
+    {
+      question: "Uma conta com o papel cliente envia um token válido e solicita a exclusão de um livro que existe. Qual status a biblioteca deve devolver?",
+      options: [
+        "401, pois a conta precisa de um novo token para qualquer operação de exclusão.",
+        "404, pois uma conta que só consulta livros deixa de localizar o livro.",
+        "403, pois a API reconhece a conta, mas a regra de autorização nega a exclusão.",
+        "422, pois a API exige um corpo JSON com os dados do livro para excluí-lo.",
+        "204, pois um token válido já permite concluir a exclusão.",
+      ],
+      correct: 2,
+      curiosity: "403 = identidade reconhecida, ação não permitida. Só o administrador exclui.",
+    },
+    {
+      question: "Quando DELETE /api/tokens/current responde com status 204, a API envia no corpo um JSON com o token revogado.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 1,
+      curiosity: "204 significa concluído sem corpo. A aba Rede do navegador mostra o corpo vazio.",
+    },
+    {
+      question: "Que informação o arquivo OpenAPI da biblioteca oferece a quem vai consumir a API?",
+      options: [
+        "O código que executa o CRUD e escolhe as regras de autorização.",
+        "A lista dos livros que estão cadastrados no banco no momento da consulta.",
+        "A configuração que libera a leitura de respostas no navegador entre origens.",
+        "O token já emitido que cada usuário deve enviar nos próximos pedidos.",
+        "Os caminhos, os métodos, os dados esperados nos pedidos e as respostas previstas.",
+      ],
+      correct: 4,
+      curiosity: "OpenAPI descreve o contrato. O comportamento é implementado em rotas e Controllers.",
+    },
+    {
+      question: "No exemplo, permitir a origem da interface no CORS já dispensa a verificação do token nas rotas protegidas.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 1,
+      curiosity: "CORS só define se o navegador pode ler a resposta entre origens. Não autentica nem autoriza.",
+    },
+    {
+      question: "No exemplo da apostila, qual caminho os dados percorrem quando a lista de livros aparece na interface servida por Node.js?",
+      options: [
+        "O Node.js consulta diretamente o banco e entrega a lista pronta ao navegador.",
+        "O Laravel entrega a interface ao navegador, e o Node.js fornece os livros em JSON.",
+        "O navegador chama o Node.js para cada consulta, e ele repassa a chamada à API.",
+        "O Node.js entrega os arquivos da interface, e o JavaScript no navegador consulta diretamente a API Laravel.",
+        "O navegador consulta diretamente o banco, e o Laravel apenas formata a página da interface.",
+      ],
+      correct: 3,
+      curiosity: "Node.js serve HTML/CSS/JS; o fetch() no navegador chama a API Laravel; só o Laravel acessa o banco.",
+    },
+    {
+      question: "O aplicativo já fez login e recebeu um token. Como deve enviá-lo para consultar a lista protegida de livros?",
+      options: [
+        "No cabeçalho Content-Type, usando o token no lugar de application/json.",
+        "No cabeçalho Authorization, usando o formato Bearer <token>.",
+        "No cabeçalho Accept, enviando o token junto ao tipo de resposta desejado.",
+        "No corpo JSON de GET /api/books, no campo que receberia a senha.",
+        "Em uma nova requisição de login antes de cada consulta, sem levar a credencial para GET /api/books.",
+      ],
+      correct: 1,
+      curiosity: "Authorization: Bearer <token> em cada operação protegida. A senha só é enviada no login.",
+    },
+  ],
+
+  transacoes: [
+    {
+      question: "Em que momento o Controller deve validar os dados do formulário de cadastro de um livro, conforme a apostila?",
+      options: [
+        "Dentro da função da transação, depois de gravar o livro e antes de gravar os detalhes.",
+        "Depois de gravar o livro e seus detalhes, imediatamente antes de confirmar a transação.",
+        "No tratamento do erro, depois que o Laravel fizer o rollback.",
+        "Antes de abrir a transação que grava o livro e seus detalhes.",
+        "Depois do commit, antes de redirecionar para a página do livro.",
+      ],
+      correct: 3,
+      curiosity: "Valida-se antes de abrir a transação. Dentro dela ficam só as gravações.",
+    },
+    {
+      question: "Uma loja registra o pedido, grava seus itens e reserva o estoque em uma transação. Qual resultado descreve a atomicidade?",
+      options: [
+        "O pedido é confirmado antes de registrar os itens e permanece mesmo se a reserva falhar.",
+        "O pedido, os itens e a reserva são confirmados juntos. Se a operação falhar, são desfeitas as alterações da transação.",
+        "Cada etapa é confirmada separadamente e a aplicação esconde os pedidos incompletos.",
+        "Somente a última etapa é desfeita quando a operação falha.",
+        "A reserva fica para outra requisição e o pedido é confirmado desde o início.",
+      ],
+      correct: 1,
+      curiosity: "Atomicidade: confirmar todas as alterações do grupo ou desfazer todas.",
+    },
+    {
+      question: "A capa foi gravada no disco, mas o cadastro do livro falhou e a transação foi desfeita. Como o exemplo evita que o arquivo recém-enviado fique sem livro?",
+      options: [
+        "O rollback do banco remove automaticamente o arquivo da capa.",
+        "O Controller apaga o arquivo recém-enviado no catch.",
+        "O Controller mantém a capa para removê-la quando o livro for excluído.",
+        "O Controller chama DB::rollBack() uma segunda vez para remover a imagem.",
+        "O Controller espera que o próximo cadastro com o mesmo ISBN substitua o arquivo.",
+      ],
+      correct: 1,
+      curiosity: "O rollback só atua no banco. O arquivo precisa ser removido explicitamente.",
+    },
+    {
+      question: "No cadastro bem-sucedido da biblioteca, o Controller redireciona para a página do livro depois que a transação confirma as gravações.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 0,
+      curiosity: "O redirecionamento ocorre depois do commit, e a página já exibe os detalhes.",
+    },
+    {
+      question: "No controle manual do exemplo, a transação foi iniciada com DB::beginTransaction(). Quando o código chama DB::commit() e DB::rollBack()?",
+      options: [
+        "Chama commit() depois de criar o livro, antes dos detalhes, e rollBack() se a gravação dos detalhes falhar.",
+        "Chama commit() antes das duas gravações e rollBack() no catch.",
+        "Chama rollBack() ao concluir as gravações e commit() ao entrar no catch.",
+        "Chama commit() ao terminar o bloco, inclusive se entrar no catch e tratar o erro.",
+        "Chama commit() após as duas gravações bem-sucedidas e rollBack() no catch, se uma delas lançar exceção.",
+      ],
+      correct: 4,
+      curiosity: "Commit só depois de tudo dar certo; rollback no catch, seguido de throw $error.",
+    },
+    {
+      question: "Book::create() funcionou, mas a gravação dos detalhes lança uma exceção que sai da função de DB::transaction(). O que o Laravel faz?",
+      options: [
+        "Confirma o cadastro do livro e repassa o erro dos detalhes.",
+        "Mantém a transação aberta para concluir os detalhes em outra requisição.",
+        "Desfaz a gravação do livro e repassa a exceção para fora da transação.",
+        "Desfaz a gravação do livro e continua o fluxo como se o cadastro tivesse dado certo.",
+        "Tenta gravar os detalhes fora da transação e confirma o livro se a tentativa falhar.",
+      ],
+      correct: 2,
+      curiosity: "Exceção que sai da função = rollback + erro repassado.",
+    },
+    {
+      question: "Depois de criar o livro, o código chama $book->detail()->create($detailData). Como o novo registro de detalhes fica vinculado ao livro?",
+      options: [
+        "O relacionamento preenche book_id com o ID do livro que acabou de ser criado.",
+        "O formulário envia book_id em $detailData antes que o livro seja gravado.",
+        "O commit encontra o livro pelo título e então preenche book_id nos detalhes.",
+        "O ID do detalhe é gravado na coluna id do registro de books.",
+        "O banco usa o ISBN como chave para ligar os dois registros.",
+      ],
+      correct: 0,
+      curiosity: "Criar pelo relacionamento preenche a chave estrangeira automaticamente.",
+    },
+    {
+      question: "Uma turma tem vagas limitadas. Quando um aluno se matricula, quais gravações devem ficar na mesma transação para manter a disponibilidade coerente?",
+      options: [
+        "Salvar o cadastro da turma e registrar a data da solicitação.",
+        "Registrar a matrícula e gravar o horário em que o formulário foi aberto.",
+        "Reduzir a quantidade de vagas e salvar o total de vagas inicial da turma.",
+        "Atualizar o cadastro do aluno e registrar o horário do pedido.",
+        "Registrar a matrícula do aluno e reduzir a quantidade de vagas disponíveis.",
+      ],
+      correct: 4,
+      curiosity: "Evita vaga consumida sem matrícula ou matrícula sem baixa da vaga.",
+    },
+    {
+      question: "Capturar uma exceção dentro da função de DB::transaction() e deixar a função terminar normalmente é suficiente para o Laravel executar o rollback automático.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 1,
+      curiosity: "Sem exceção saindo da função, o Laravel faz commit. Se capturar dentro, relance com throw.",
+    },
+    {
+      question: "As operações de uma transação do Laravel podem usar Eloquent e o construtor de consultas quando usam a conexão da transação.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 0,
+      curiosity: "Ambos participam do mesmo commit/rollback, desde que usem a conexão da transação.",
+    },
+    {
+      question: "Qual teste da apostila verifica se a gravação do livro é desfeita quando o cadastro é interrompido entre as duas gravações?",
+      options: [
+        "Lançar uma exceção antes de abrir a transação e conferir se aparece uma mensagem de erro.",
+        "Lançar uma exceção depois do commit e conferir se aparece uma mensagem de erro.",
+        "Completar um cadastro sem exceção e conferir se o livro e os detalhes aparecem na página.",
+        "Lançar uma exceção dentro da transação, logo após gravar o livro, e conferir se ele ficou fora do catálogo.",
+        "Enviar o formulário com erro de validação e verificar se o Controller devolveu os dados digitados.",
+      ],
+      correct: 3,
+      curiosity: "Simule a falha logo após Book::create() e confirme que o livro não aparece no catálogo.",
+    },
+    {
+      question: "Na matrícula, colocar as gravações na mesma transação basta para evitar que duas solicitações simultâneas ocupem a última vaga, mesmo sem conferir a disponibilidade.",
+      options: ["Verdadeiro", "Falso"],
+      correct: 1,
+      curiosity: "A transação dá atomicidade, mas o sistema ainda precisa conferir a disponibilidade e proteger a última vaga contra concorrência.",
     },
   ],
 };
