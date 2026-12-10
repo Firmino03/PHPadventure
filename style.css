@@ -95,10 +95,10 @@ button { font: inherit; }
   color: var(--cor-texto-mudo);
   text-decoration: none;
   font-family: var(--fonte-codigo);
-  font-size: 10px;
-  letter-spacing: 1.5px;
+  font-size: 13px;
+  letter-spacing: 1.2px;
   text-transform: uppercase;
-  padding: 18px 16px;
+  padding: 20px 14px;
   border-bottom: 2px solid transparent;
   cursor: pointer;
   transition: color 0.2s, border-color 0.2s;

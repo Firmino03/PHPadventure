@@ -94,7 +94,7 @@ function renderHome() {
       <div class="hero-badge">// Guia de estudos interativo</div>
       <h1 class="hero-titulo">PHPadventure</h1>
       <p class="hero-descricao">
-        Um jeito de revisar <strong>Laravel, PHP, MySQL e APIs</strong> antes da prova, respondendo às
+        Um jeito de revisar <strong>Laravel, PHP, MySQL, autenticação, storage, APIs e transações</strong> antes da prova, respondendo às
         perguntas que o professor passou — trilha por trilha, no seu ritmo.
       </p>
       <p class="hero-sub">${TOPICS.length} trilhas · ${totalQuestions} perguntas</p>
@@ -454,7 +454,7 @@ function renderQuestion() {
   const q = currentQuestion();
   const total = state.queue.length;
   const pct = Math.round((state.index / total) * 100);
-  const letters = ["A", "B", "C", "D"];
+  const letters = ["A", "B", "C", "D", "E"];
   const isMixed = state.mode === "mixed";
   const headTitle = isMixed ? `<span class="titulo-icone">⚡</span> Desafio Relâmpago` : `<span class="titulo-icone">${topic.icon}</span> ${topic.label}`;
 
