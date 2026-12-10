@@ -12,7 +12,7 @@ const TOPICS = [
   { id: "blade", label: "Views & Blade", icon: "🏡", video: "HOv9CqqAZk0" },
   { id: "auth", label: "Autenticação", icon: "🔐", video: null },
   { id: "storage", label: "Storage", icon: "🗂️", video: null },
-  { id: "apis", label: "APIs", icon: "🔌", video: null },
+  { id: "apis", label: "APIs", icon: "🔌", video: "vGuqKIRWosk" },
   { id: "transacoes", label: "Transações", icon: "🔁", video: null },
 ];
 
